@@ -8,6 +8,18 @@
     "Board.cpp"
 
     "Cell.h"
+    "Cell.cpp"
+    "StandardCell.h"
+    "StandardCell.cpp"
+    "BonusCell.h"
+    "BonusCell.cpp"
+    "RecolorBonusCell.h"
+    "RecolorBonusCell.cpp"
+    "BombBonusCell.h"
+    "BombBonusCell.cpp"
+    "CellFactory.h"
+    "CellFactory.cpp"
+
     "Position.h"
     "Constants.h"
     "Animations.h"

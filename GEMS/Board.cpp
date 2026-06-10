@@ -2,13 +2,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
+#include "CellFactory.h"
 #include "Constants.h"
 
 Board::Board()
-    : cells(Constants::Rows, std::vector<Cell>(Constants::Cols)),
+    : cells(Constants::Rows),
     randomGenerator(std::random_device{}())
 {
+    for (auto& row : cells)
+    {
+        row.resize(Constants::Cols);
+    }
+
     generatePlayable();
 }
 
@@ -18,8 +25,7 @@ void Board::generate()
     {
         for (int col = 0; col < Constants::Cols; col++)
         {
-            cells[row][col].color = 0;
-            cells[row][col].empty = true;
+            cells[row][col].reset();
         }
     }
 
@@ -28,9 +34,7 @@ void Board::generate()
         for (int col = 0; col < Constants::Cols; col++)
         {
             Position position{ row, col };
-
-            cells[row][col].color = getSafeRandomColor(position);
-            cells[row][col].empty = false;
+            cells[row][col] = createRandomCell(position);
         }
     }
 }
@@ -68,6 +72,7 @@ void Board::generatePlayable()
             return;
         }
     }
+
     generate();
 }
 
@@ -78,7 +83,6 @@ bool Board::hasPossibleMove()
         for (int col = 0; col < Constants::Cols; col++)
         {
             Position current{ row, col };
-
             Position right{ row, col + 1 };
             Position down{ row + 1, col };
 
@@ -99,20 +103,20 @@ bool Board::hasPossibleMove()
 
 void Board::shuffleUntilPlayable()
 {
-    std::vector<int> colors;
+    std::vector<std::unique_ptr<Cell>> savedCells;
 
     for (int row = 0; row < Constants::Rows; row++)
     {
         for (int col = 0; col < Constants::Cols; col++)
         {
-            if (!cells[row][col].empty)
+            if (cells[row][col] != nullptr)
             {
-                colors.push_back(cells[row][col].color);
+                savedCells.push_back(cells[row][col]->clone());
             }
         }
     }
 
-    if (colors.empty())
+    if (savedCells.empty())
     {
         generatePlayable();
         return;
@@ -120,7 +124,7 @@ void Board::shuffleUntilPlayable()
 
     for (int attempt = 0; attempt < Constants::MaxPlayableGenerationAttempts; attempt++)
     {
-        std::shuffle(colors.begin(), colors.end(), randomGenerator);
+        std::shuffle(savedCells.begin(), savedCells.end(), randomGenerator);
 
         int index = 0;
 
@@ -128,8 +132,7 @@ void Board::shuffleUntilPlayable()
         {
             for (int col = 0; col < Constants::Cols; col++)
             {
-                cells[row][col].color = colors[index];
-                cells[row][col].empty = false;
+                cells[row][col] = savedCells[index]->clone();
                 index++;
             }
         }
@@ -186,14 +189,14 @@ void Board::draw(sf::RenderWindow& window, const std::vector<Position>& hiddenCe
             float x = static_cast<float>(col * Constants::CellSize);
             float y = static_cast<float>(
                 Constants::TopPanelHeight + row * Constants::CellSize
-                );
+            );
 
             sf::RectangleShape cellBackground;
 
             cellBackground.setSize({
                 static_cast<float>(Constants::CellSize - 2),
                 static_cast<float>(Constants::CellSize - 2)
-                });
+            });
 
             cellBackground.setPosition({ x, y });
             cellBackground.setFillColor(sf::Color(35, 35, 35));
@@ -202,7 +205,7 @@ void Board::draw(sf::RenderWindow& window, const std::vector<Position>& hiddenCe
 
             window.draw(cellBackground);
 
-            if (cells[row][col].empty)
+            if (cells[row][col] == nullptr)
             {
                 continue;
             }
@@ -249,17 +252,21 @@ void Board::drawGemAt(
         return;
     }
 
-    if (cells[position.row][position.col].empty)
+    if (cells[position.row][position.col] == nullptr)
     {
         return;
     }
 
+    const Cell& cell = *cells[position.row][position.col];
+
     drawGemColorAt(
         window,
-        cells[position.row][position.col].color,
+        cell.getColor(),
         topLeft,
         scale
     );
+
+    cell.drawBonusMarker(window, topLeft, scale);
 }
 
 void Board::drawGemColorAt(
@@ -357,6 +364,12 @@ int Board::getRandomColor()
     return distribution(randomGenerator);
 }
 
+std::unique_ptr<Cell> Board::createRandomCell(Position position)
+{
+    int color = getSafeRandomColor(position);
+    return CellFactory::createRandom(color, randomGenerator);
+}
+
 sf::Color Board::getSfColor(int color) const
 {
     switch (color)
@@ -396,7 +409,7 @@ std::vector<Position> Board::findMatches() const
                 continue;
             }
 
-            if (cells[row][col].empty)
+            if (cells[row][col] == nullptr)
             {
                 visited[row][col] = true;
                 continue;
@@ -421,7 +434,7 @@ bool Board::hasMatchAt(Position position) const
         return false;
     }
 
-    if (cells[position.row][position.col].empty)
+    if (cells[position.row][position.col] == nullptr)
     {
         return false;
     }
@@ -448,20 +461,21 @@ std::vector<Position> Board::collectSameColorGroup(
         return group;
     }
 
-    if (cells[start.row][start.col].empty)
+    if (cells[start.row][start.col] == nullptr)
     {
         return group;
     }
 
-    int targetColor = cells[start.row][start.col].color;
+    int targetColor = cells[start.row][start.col]->getColor();
 
     std::vector<Position> stack;
     stack.push_back(start);
 
     visited[start.row][start.col] = true;
 
-    const int rowDirections[4] = { -1, 1, 0, 0 };
-    const int colDirections[4] = { 0, 0, -1, 1 };
+    constexpr int DirectionsCount = 4;
+    const int rowDirections[DirectionsCount] = { -1, 1, 0, 0 };
+    const int colDirections[DirectionsCount] = { 0, 0, -1, 1 };
 
     while (!stack.empty())
     {
@@ -470,7 +484,7 @@ std::vector<Position> Board::collectSameColorGroup(
 
         group.push_back(current);
 
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < DirectionsCount; i++)
         {
             Position next{
                 current.row + rowDirections[i],
@@ -487,12 +501,12 @@ std::vector<Position> Board::collectSameColorGroup(
                 continue;
             }
 
-            if (cells[next.row][next.col].empty)
+            if (cells[next.row][next.col] == nullptr)
             {
                 continue;
             }
 
-            if (cells[next.row][next.col].color != targetColor)
+            if (cells[next.row][next.col]->getColor() != targetColor)
             {
                 continue;
             }
@@ -512,12 +526,14 @@ bool Board::areSameColor(Position first, Position second) const
         return false;
     }
 
-    if (cells[first.row][first.col].empty || cells[second.row][second.col].empty)
+    if (cells[first.row][first.col] == nullptr ||
+        cells[second.row][second.col] == nullptr)
     {
         return false;
     }
 
-    return cells[first.row][first.col].color == cells[second.row][second.col].color;
+    return cells[first.row][first.col]->getColor() ==
+        cells[second.row][second.col]->getColor();
 }
 
 void Board::removeCells(const std::vector<Position>& positions)
@@ -529,7 +545,7 @@ void Board::removeCells(const std::vector<Position>& positions)
             continue;
         }
 
-        cells[position.row][position.col].empty = true;
+        cells[position.row][position.col].reset();
     }
 }
 
@@ -537,18 +553,11 @@ std::vector<FallMove> Board::applyGravityWithAnimation()
 {
     std::vector<FallMove> moves;
 
-    std::vector<std::vector<Cell>> newCells(
-        Constants::Rows,
-        std::vector<Cell>(Constants::Cols)
-    );
+    std::vector<std::vector<std::unique_ptr<Cell>>> newCells(Constants::Rows);
 
-    for (int row = 0; row < Constants::Rows; row++)
+    for (auto& row : newCells)
     {
-        for (int col = 0; col < Constants::Cols; col++)
-        {
-            newCells[row][col].empty = true;
-            newCells[row][col].color = 0;
-        }
+        row.resize(Constants::Cols);
     }
 
     std::vector<int> newCellsCountByColumn(Constants::Cols, 0);
@@ -559,10 +568,10 @@ std::vector<FallMove> Board::applyGravityWithAnimation()
 
         for (int row = Constants::Rows - 1; row >= 0; row--)
         {
-            if (!cells[row][col].empty)
+            if (cells[row][col] != nullptr)
             {
-                newCells[writeRow][col] = cells[row][col];
-                newCells[writeRow][col].empty = false;
+                int color = cells[row][col]->getColor();
+                newCells[writeRow][col] = std::move(cells[row][col]);
 
                 if (writeRow != row)
                 {
@@ -570,7 +579,7 @@ std::vector<FallMove> Board::applyGravityWithAnimation()
                         FallMove{
                             Position{ row, col },
                             Position{ writeRow, col },
-                            cells[row][col].color,
+                            color,
                             false
                         }
                     );
@@ -583,7 +592,7 @@ std::vector<FallMove> Board::applyGravityWithAnimation()
         newCellsCountByColumn[col] = writeRow + 1;
     }
 
-    cells = newCells;
+    cells = std::move(newCells);
 
     for (int col = 0; col < Constants::Cols; col++)
     {
@@ -593,10 +602,8 @@ std::vector<FallMove> Board::applyGravityWithAnimation()
         {
             Position to{ row, col };
 
-            int color = getSafeRandomColor(to);
-
-            cells[row][col].color = color;
-            cells[row][col].empty = false;
+            cells[row][col] = createRandomCell(to);
+            int color = cells[row][col]->getColor();
 
             Position from{ row - newCellsCount, col };
 
@@ -622,11 +629,11 @@ void Board::applyGravity()
 
         for (int row = Constants::Rows - 1; row >= 0; row--)
         {
-            if (!cells[row][col].empty)
+            if (cells[row][col] != nullptr)
             {
                 if (writeRow != row)
                 {
-                    cells[writeRow][col] = cells[row][col];
+                    cells[writeRow][col] = std::move(cells[row][col]);
                 }
 
                 writeRow--;
@@ -635,8 +642,7 @@ void Board::applyGravity()
 
         for (int row = writeRow; row >= 0; row--)
         {
-            cells[row][col].color = 0;
-            cells[row][col].empty = true;
+            cells[row][col].reset();
         }
     }
 
@@ -644,12 +650,10 @@ void Board::applyGravity()
     {
         for (int col = 0; col < Constants::Cols; col++)
         {
-            if (cells[row][col].empty)
+            if (cells[row][col] == nullptr)
             {
                 Position position{ row, col };
-
-                cells[row][col].color = getSafeRandomColor(position);
-                cells[row][col].empty = false;
+                cells[row][col] = createRandomCell(position);
             }
         }
     }
@@ -674,8 +678,9 @@ bool Board::wouldCreateMatch(Position position, int color) const
 
     int connectedCount = 0;
 
-    const int rowDirections[4] = { -1, 1, 0, 0 };
-    const int colDirections[4] = { 0, 0, -1, 1 };
+    constexpr int DirectionsCount = 4;
+    const int rowDirections[DirectionsCount] = { -1, 1, 0, 0 };
+    const int colDirections[DirectionsCount] = { 0, 0, -1, 1 };
 
     while (!stack.empty())
     {
@@ -689,7 +694,7 @@ bool Board::wouldCreateMatch(Position position, int color) const
             return true;
         }
 
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < DirectionsCount; i++)
         {
             Position next{
                 current.row + rowDirections[i],
@@ -706,12 +711,12 @@ bool Board::wouldCreateMatch(Position position, int color) const
                 continue;
             }
 
-            if (cells[next.row][next.col].empty)
+            if (cells[next.row][next.col] == nullptr)
             {
                 continue;
             }
 
-            if (cells[next.row][next.col].color != color)
+            if (cells[next.row][next.col]->getColor() != color)
             {
                 continue;
             }
@@ -735,48 +740,18 @@ int Board::applyBonusesFromDestroyedCells(const std::vector<Position>& destroyed
             continue;
         }
 
-        if (cells[source.row][source.col].empty)
+        if (cells[source.row][source.col] == nullptr)
         {
             continue;
         }
 
-        if (!shouldDropBonus())
+        if (cells[source.row][source.col]->activate(*this, source, destroyedCells))
         {
-            continue;
+            activatedBonuses++;
         }
-
-        int sourceColor = cells[source.row][source.col].color;
-
-        Position target = getRandomBonusTarget(source, destroyedCells);
-
-        if (!isInside(target))
-        {
-            continue;
-        }
-
-        std::uniform_int_distribution<int> bonusTypeDistribution(0, 1);
-        int bonusType = bonusTypeDistribution(randomGenerator);
-
-        if (bonusType == 0)
-        {
-            applyRecolorBonus(target, sourceColor);
-        }
-        else
-        {
-            applyBombBonus(target, destroyedCells);
-        }
-
-        activatedBonuses++;
     }
 
     return activatedBonuses;
-}
-
-bool Board::shouldDropBonus()
-{
-    std::uniform_int_distribution<int> distribution(1, 100);
-
-    return distribution(randomGenerator) <= Constants::BonusDropChancePercent;
 }
 
 Position Board::getRandomBonusTarget(
@@ -808,7 +783,7 @@ Position Board::getRandomBonusTarget(
             continue;
         }
 
-        if (cells[candidate.row][candidate.col].empty)
+        if (cells[candidate.row][candidate.col] == nullptr)
         {
             continue;
         }
@@ -837,12 +812,12 @@ void Board::applyRecolorBonus(Position target, int sourceColor)
         return;
     }
 
-    if (cells[target.row][target.col].empty)
+    if (cells[target.row][target.col] == nullptr)
     {
         return;
     }
 
-    cells[target.row][target.col].color = sourceColor;
+    cells[target.row][target.col]->setColor(sourceColor);
 
     std::vector<Position> candidates = getPositionsInRadius(
         target,
@@ -868,7 +843,7 @@ void Board::applyRecolorBonus(Position target, int sourceColor)
             continue;
         }
 
-        if (cells[candidate.row][candidate.col].empty)
+        if (cells[candidate.row][candidate.col] == nullptr)
         {
             continue;
         }
@@ -890,7 +865,7 @@ void Board::applyRecolorBonus(Position target, int sourceColor)
     for (int i = 0; i < recolorCount; i++)
     {
         Position position = validCandidates[i];
-        cells[position.row][position.col].color = sourceColor;
+        cells[position.row][position.col]->setColor(sourceColor);
     }
 }
 
@@ -904,12 +879,12 @@ void Board::applyBombBonus(
         return;
     }
 
-    if (cells[target.row][target.col].empty)
+    if (cells[target.row][target.col] == nullptr)
     {
         return;
     }
 
-    cells[target.row][target.col].empty = true;
+    cells[target.row][target.col].reset();
 
     std::vector<Position> candidates;
 
@@ -929,7 +904,7 @@ void Board::applyBombBonus(
                 continue;
             }
 
-            if (cells[row][col].empty)
+            if (cells[row][col] == nullptr)
             {
                 continue;
             }
@@ -952,7 +927,7 @@ void Board::applyBombBonus(
     for (int i = 0; i < extraDestroyCount; i++)
     {
         Position position = candidates[i];
-        cells[position.row][position.col].empty = true;
+        cells[position.row][position.col].reset();
     }
 }
 
@@ -976,7 +951,10 @@ std::vector<Position> Board::getPositionsInRadius(Position center, int radius) c
     return positions;
 }
 
-bool Board::containsPosition(const std::vector<Position>& positions,Position position) const
+bool Board::containsPosition(
+    const std::vector<Position>& positions,
+    Position position
+) const
 {
     for (Position current : positions)
     {
